@@ -102,12 +102,14 @@ services:
       retries: 10
       start_period: 20s
     # The build containers run inside this container's cgroup, so these limits
-    # cap all builds together. Raise them when running more than one worker.
+    # cap all builds together. The Podman daemon itself needs well under 100 MB;
+    # the rest is headroom for one build (ImageBuilder, mksquashfs, the tmpfs
+    # output directory). Raise them when running more than one worker.
     deploy:
       resources:
         limits:
           cpus: "${PODMAN_CPUS:-2}"
-          memory: ${PODMAN_MEMORY:-4G}
+          memory: ${PODMAN_MEMORY:-2G}
           pids: 4096
 
   server:
