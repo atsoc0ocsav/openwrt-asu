@@ -144,6 +144,7 @@ The build containers that Podman starts sit in a child cgroup of the `podman` co
 |---|---|
 | `compose.yaml` | The stack. |
 | `nginx.conf` | HTTPS front end. |
+| `images/podman/` | Dockerfile and `containers.conf` for the Alpine Podman image. |
 | `certs/` | Your `cert.pem` and `key.pem` (gitignored). |
 | `asu.toml` | ASU settings for server and worker. |
 | `cors_wrapper.py` | Adds CORS headers to the ASU app. |
