@@ -1,0 +1,17 @@
+{
+	# No admin API, and no ACME: the certificate comes from ./certs.
+	admin off
+	auto_https off
+}
+
+{$ASU_HOSTNAME}:443 {
+	tls /certs/cert.pem /certs/key.pem
+
+	# CORS headers come from cors_wrapper.py in the server.
+	reverse_proxy server:8000
+
+	log {
+		output stdout
+		format console
+	}
+}

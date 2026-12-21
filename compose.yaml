@@ -1,14 +1,17 @@
 # OpenWrt Attended Sysupgrade (ASU) server, self-contained for any Docker host.
 #
 # Services:
-#   redis   - job queue and build cache (private network only, never published)
+#   caddy   - HTTPS on port 443 with your certificate; the only published port
 #   server  - the API and web UI that LuCI / owut talk to (wrapped to send CORS headers)
+#   redis   - job queue and build cache (private network only, never published)
 #   worker  - takes build jobs from Redis and drives the ImageBuilder containers
 #   podman  - Podman API that the worker uses to run ImageBuilder containers
 #
 # The ASU worker only speaks the Podman (libpod) API, so the Docker socket does
 # not work. Instead of installing Podman on the host, a privileged Podman
 # container provides the API and keeps the ImageBuilder images in its own volume.
+#
+# Every service has CPU, memory and process limits, set in .env (defaults below).
 
 name: openwrt-asu
 
@@ -24,9 +27,37 @@ x-asu: &asu
     - backend
 
 services:
+  caddy:
+    image: docker.io/library/caddy:2.11.9-alpine
+    restart: unless-stopped
+    environment:
+      ASU_HOSTNAME: ${ASU_HOSTNAME:?set ASU_HOSTNAME in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./certs:/certs:ro
+      - caddy-data:/data
+    ports:
+      # Loopback by default. Set ASU_BIND in .env to the host's LAN address so
+      # routers can reach it.
+      - "${ASU_BIND:-127.0.0.1}:${ASU_HTTPS_PORT:-443}:443"
+    networks:
+      - backend
+    depends_on:
+      - server
+    deploy:
+      resources:
+        limits:
+          cpus: "${CADDY_CPUS:-0.5}"
+          memory: ${CADDY_MEMORY:-128M}
+          pids: 256
+
   redis:
     image: docker.io/redis/redis-stack-server:7.4.0-v8
     restart: unless-stopped
+    environment:
+      # Stay below the container limit and refuse writes rather than evict
+      # queued jobs or get OOM-killed.
+      REDIS_ARGS: --maxmemory ${REDIS_MAXMEMORY:-200mb} --maxmemory-policy noeviction
     volumes:
       - redis-data:/data
     networks:
@@ -36,6 +67,12 @@ services:
       interval: 10s
       timeout: 3s
       retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: "${REDIS_CPUS:-0.5}"
+          memory: ${REDIS_MEMORY:-256M}
+          pids: 128
 
   podman:
     image: quay.io/podman/stable:v6.2.1
@@ -64,21 +101,37 @@ services:
       timeout: 5s
       retries: 10
       start_period: 20s
+    # The build containers run inside this container's cgroup, so these limits
+    # cap all builds together. Raise them when running more than one worker.
+    deploy:
+      resources:
+        limits:
+          cpus: "${PODMAN_CPUS:-2}"
+          memory: ${PODMAN_MEMORY:-4G}
+          pids: 4096
 
   server:
     <<: *asu
     # cors_wrapper adds Access-Control-Allow-Origin to every response, which the
     # LuCI Attended Sysupgrade page needs because it calls this server from the
-    # router's own origin.
-    command: ["uv", "run", "uvicorn", "--host", "0.0.0.0", "--port", "8000", "cors_wrapper:app"]
+    # router's own origin. The proxy headers make redirects keep https://.
+    # Not published: only Caddy, on the backend network, reaches it.
+    command:
+      - uv
+      - run
+      - uvicorn
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --proxy-headers
+      - --forwarded-allow-ips
+      - "*"
+      - cors_wrapper:app
     volumes:
       - ./asu.toml:/app/asu.toml:ro
       - ./cors_wrapper.py:/app/cors_wrapper.py:ro
       - asu-public:/public
-    ports:
-      # Loopback by default. Set ASU_BIND in .env to the host's LAN address so
-      # routers can reach it.
-      - "${ASU_BIND:-127.0.0.1}:${ASU_PORT:-8000}:8000"
     depends_on:
       redis:
         condition: service_healthy
@@ -88,6 +141,12 @@ services:
       timeout: 10s
       retries: 3
       start_period: 60s
+    deploy:
+      resources:
+        limits:
+          cpus: "${SERVER_CPUS:-1}"
+          memory: ${SERVER_MEMORY:-512M}
+          pids: 256
 
   worker:
     <<: *asu
@@ -106,6 +165,13 @@ services:
         condition: service_healthy
       podman:
         condition: service_healthy
+    # The worker only drives builds; the heavy lifting happens in podman.
+    deploy:
+      resources:
+        limits:
+          cpus: "${WORKER_CPUS:-1}"
+          memory: ${WORKER_MEMORY:-512M}
+          pids: 256
 
 networks:
   backend:
@@ -114,6 +180,7 @@ networks:
   build:
 
 volumes:
+  caddy-data:
   redis-data:
   asu-public:
   podman-storage:
