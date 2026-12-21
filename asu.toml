@@ -1,0 +1,22 @@
+# ASU server configuration, read by both the server and the worker.
+# Environment variables set in compose.yaml override values here.
+# All settings: https://github.com/openwrt/asu/blob/main/asu/config.py
+
+upstream_url = "https://downloads.openwrt.org"
+base_container = "ghcr.io/openwrt/imagebuilder"
+
+# Allow requests to embed a uci-defaults script in the image.
+allow_defaults = false
+
+log_level = "INFO"
+
+# How long built images and failures stay cached.
+build_ttl = "7d"
+build_ttl_unversioned = "24h"
+build_defaults_ttl = "30m"
+build_failure_ttl = "1h"
+
+max_pending_jobs = 200
+# A first build for a target also pulls its ImageBuilder image (several
+# hundred MB), so allow more than the upstream default of 10m.
+job_timeout = "30m"

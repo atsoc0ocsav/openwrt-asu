@@ -1,0 +1,120 @@
+# OpenWrt Attended Sysupgrade (ASU) server, self-contained for any Docker host.
+#
+# Services:
+#   redis   - job queue and build cache (private network only, never published)
+#   server  - the API and web UI that LuCI / owut talk to (wrapped to send CORS headers)
+#   worker  - takes build jobs from Redis and drives the ImageBuilder containers
+#   podman  - Podman API that the worker uses to run ImageBuilder containers
+#
+# The ASU worker only speaks the Podman (libpod) API, so the Docker socket does
+# not work. Instead of installing Podman on the host, a privileged Podman
+# container provides the API and keeps the ImageBuilder images in its own volume.
+
+name: openwrt-asu
+
+x-asu: &asu
+  # openwrt/asu publishes only "latest" (amd64). Pinned to the build of 2026-11-13.
+  image: docker.io/openwrt/asu@sha256:cc165c0bfc16a5b5a8b12c06a5e772004b25e7bfd9fecf380d97205b937068bd
+  platform: linux/amd64
+  restart: unless-stopped
+  environment:
+    REDIS_URL: redis://redis:6379/0
+    PUBLIC_PATH: /public
+  networks:
+    - backend
+
+services:
+  redis:
+    image: docker.io/redis/redis-stack-server:7.4.0-v8
+    restart: unless-stopped
+    volumes:
+      - redis-data:/data
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  podman:
+    image: quay.io/podman/stable:v6.2.1
+    restart: unless-stopped
+    # Rootful Podman inside a container needs full privileges. This container
+    # is the isolation boundary for the builds: it shares no network with
+    # Redis, the server or the worker, only a volume holding the API socket.
+    privileged: true
+    user: root
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        rm -f /run/podman/podman.sock
+        # ASU attaches every build container to a network called asu-build.
+        podman network exists asu-build || podman network create asu-build
+        exec podman system service --time=0 unix:///run/podman/podman.sock
+    volumes:
+      - podman-storage:/var/lib/containers
+      - podman-socket:/run/podman
+    networks:
+      - build
+    healthcheck:
+      test: ["CMD", "podman", "--url", "unix:///run/podman/podman.sock", "version"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  server:
+    <<: *asu
+    # cors_wrapper adds Access-Control-Allow-Origin to every response, which the
+    # LuCI Attended Sysupgrade page needs because it calls this server from the
+    # router's own origin.
+    command: ["uv", "run", "uvicorn", "--host", "0.0.0.0", "--port", "8000", "cors_wrapper:app"]
+    volumes:
+      - ./asu.toml:/app/asu.toml:ro
+      - ./cors_wrapper.py:/app/cors_wrapper.py:ro
+      - asu-public:/public
+    ports:
+      # Loopback by default. Set ASU_BIND in .env to the host's LAN address so
+      # routers can reach it.
+      - "${ASU_BIND:-127.0.0.1}:${ASU_PORT:-8000}:8000"
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/json/v1/overview.json', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+  worker:
+    <<: *asu
+    # ASU looks for the Podman socket at /var/podman.sock, a file path a volume
+    # cannot be mounted on, so link it to the shared socket volume.
+    command:
+      - /bin/sh
+      - -c
+      - ln -sf /run/podman/podman.sock /var/podman.sock && exec uv run rqworker --url "$$REDIS_URL" --logging_level INFO
+    volumes:
+      - ./asu.toml:/app/asu.toml:ro
+      - asu-public:/public
+      - podman-socket:/run/podman
+    depends_on:
+      redis:
+        condition: service_healthy
+      podman:
+        condition: service_healthy
+
+networks:
+  backend:
+  # Egress for the Podman service and the build containers it runs. Docker
+  # isolates bridge networks from each other, so builds cannot reach Redis.
+  build:
+
+volumes:
+  redis-data:
+  asu-public:
+  podman-storage:
+  podman-socket:
