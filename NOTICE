@@ -14,8 +14,9 @@ refers to container images that are pulled at run time and keep their own
 licences:
   - openwrt/asu (OpenWrt Attended Sysupgrade server): GPL-2.0
   - nginx: BSD-2-Clause
-  - Podman (quay.io/podman/stable): Apache-2.0
-  - Redis Stack Server: see https://redis.io/legal/licenses/
+  - Podman (Alpine package, images/podman/Dockerfile): Apache-2.0
+  - Alpine Linux base images and packages: their own licences
+  - Redis 8: RSALv2, SSPLv1 or AGPLv3, see https://redis.io/legal/licenses/
   - OpenWrt ImageBuilder images (ghcr.io/openwrt/imagebuilder): OpenWrt's licences
 
 cors_wrapper.py follows the approach in Dariusz Więckiewicz's article

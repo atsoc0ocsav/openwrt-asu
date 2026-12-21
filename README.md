@@ -9,6 +9,7 @@ A Docker Compose stack that runs your own [OpenWrt Attended Sysupgrade (ASU)](ht
 - [The solution](#the-solution)
     - [Architecture](#architecture)
     - [Services](#services)
+    - [Images](#images)
     - [Why a Podman container](#why-a-podman-container)
     - [CORS wrapper](#cors-wrapper)
     - [HTTPS](#https)
@@ -49,10 +50,24 @@ Green services share the `backend` network, purple ones the `build` network, and
 | Service | Image | Role |
 |---|---|---|
 | `proxy` | `nginx:1.30.9-alpine-slim` | HTTPS on port 443 with the certificate in `certs/`. The only published port. |
-| `redis` | `redis/redis-stack-server:7.4.0-v8` | Job queue and build cache. Not published. |
+| `redis` | `redis:8.12.2-alpine` | Job queue and build cache. Not published. |
 | `server` | `openwrt/asu` (pinned digest) | API and web UI, started through `cors_wrapper.py`. Not published; only the proxy reaches it. |
 | `worker` | `openwrt/asu` (pinned digest) | `rqworker` that runs the builds. Scale with `--scale worker=N`. |
-| `podman` | `quay.io/podman/stable:v6.2.1` | Privileged Podman API service. Creates the `asu-build` network on start and keeps the ImageBuilder images in the `podman-storage` volume. |
+| `podman` | `openwrt-asu/podman:local`, built from [images/podman](images/podman/Dockerfile) | Privileged Podman API service. Creates the `asu-build` network on start and keeps the ImageBuilder images in the `podman-storage` volume. |
+
+### Images
+
+Every image except ASU's own is Alpine-based. The Podman image is built locally on the first `docker compose up`, because no Alpine version is published:
+
+| Image | Replaces | Size (uncompressed) | How it is built |
+|---|---|---|---|
+| `openwrt-asu/podman:local` | `quay.io/podman/stable:v6.2.1` (Fedora) | 99 MB instead of 715 MB | Alpine's `podman`, `crun`, `netavark` and `nftables` packages, with the in-container settings `quay.io/podman/stable` uses ([containers.conf](images/podman/containers.conf)). Alpine 3.23 ships Podman 5.7.0 rather than 6.2.1; ASU only needs the libpod API. |
+| `redis:8.12.2-alpine` | `redis/redis-stack-server:7.4.0-v8` (Ubuntu) | 136 MB instead of 479 MB | Official image. Redis 8 bundles the modules that redis-stack added, TimeSeries included, which ASU's optional stats page uses. |
+| `nginx:1.30.9-alpine-slim` | | 21 MB | Official image. |
+
+ASU stays on upstream's `openwrt/asu` image (Debian `python:3.14-slim`, 326 MB). An Alpine build of it was tried: the same pinned commit and `uv.lock` on `python:3.14-alpine` installs cleanly from wheels and comes to 199 MB, but the server then used about 234 MiB of anonymous memory against 202 MiB on Debian, measured the same way (35 s after start, amd64 under emulation on an arm64 VM, so treat the absolute numbers as high). With two ASU processes that is about 65 MiB more RAM to save 127 MB of disk, next to ImageBuilder images of several GB, so it was not worth it.
+
+Measured idle memory of the Alpine images: Podman 24 MiB (after running a nested container), Redis 7 MiB (redis-stack-server: 5.5 MiB), nginx 4 MiB.
 
 Settings live in [asu.toml](asu.toml), read by both ASU services; the full list is in upstream's [config.py](https://github.com/openwrt/asu/blob/main/asu/config.py). Environment variables override it.
 
@@ -140,7 +155,7 @@ The build containers that Podman starts sit in a child cgroup of the `podman` co
 
 - An x86_64 Linux host with Docker Engine and the Compose plugin (ImageBuilder images exist only for amd64).
 - 2 CPU cores and 3 GB RAM (upstream recommends 4 cores and 4 GB for a busier server); a build takes a few minutes.
-- Disk: every target and version you build pulls its own ImageBuilder image into the `podman-storage` volume, and they are large: for 25.12.7, `x86-64` is 454 MB compressed, `ramips-mt7621` 1505 MB and `mediatek-filogic` 1898 MB, several GB each once extracted. An upgrade to the next release pulls a new one and keeps the old until you prune. The base images add about 1.5 GB. Upstream recommends 50 GB, 200 GB for many targets; 32 GB is enough for two or three router targets if you prune after each release.
+- Disk: every target and version you build pulls its own ImageBuilder image into the `podman-storage` volume, and they are large: for 25.12.7, `x86-64` is 454 MB compressed, `ramips-mt7621` 1505 MB and `mediatek-filogic` 1898 MB, several GB each once extracted. An upgrade to the next release pulls a new one and keeps the old until you prune. The stack's own images add about 580 MB. Upstream recommends 50 GB, 200 GB for many targets; 32 GB is enough for two or three router targets if you prune after each release.
 - Outbound HTTPS to `ghcr.io` and `downloads.openwrt.org`.
 - Port 443 free on the chosen address (TrueNAS, for one, serves its own UI there; set `ASU_HTTPS_PORT` or bind another address).
 - A certificate for the server's hostname and a DNS record pointing that name at the host.
@@ -209,8 +224,8 @@ cp /path/to/fullchain.pem certs/cert.pem
 cp /path/to/privkey.pem certs/key.pem
 chmod 600 certs/key.pem
 
-docker compose pull
-docker compose up -d
+# pulls asu, redis and nginx, builds the podman image
+docker compose up -d --build
 
 # all five services should be running, podman, redis and server healthy
 docker compose ps
@@ -262,6 +277,7 @@ docker compose up -d --scale worker=2
 
 # update from this repository (.env and certs/ are not tracked, so they stay)
 git pull
+docker compose build --pull
 docker compose pull
 docker compose up -d
 
@@ -293,4 +309,4 @@ This work is licensed under [CC BY-NC-SA 4.0](https://creativecommons.org/licens
 
 ### Third-party software
 
-The repository holds no third-party code. The container images it pulls keep their own licences: [openwrt/asu](https://github.com/openwrt/asu) (GPL-2.0), [nginx](https://github.com/nginx/nginx) (BSD-2-Clause), [Podman](https://github.com/containers/podman) (Apache-2.0), [Redis Stack](https://redis.io/legal/licenses/) and the [OpenWrt ImageBuilder](https://github.com/openwrt/docker) images. `cors_wrapper.py` follows the approach in [Dariusz Więckiewicz's article](https://dariusz.wieckiewicz.org/en/building-your-own-asu-openwrt/). This project is independent of the OpenWrt project.
+The repository holds no third-party code. The container images it pulls keep their own licences: [openwrt/asu](https://github.com/openwrt/asu) (GPL-2.0), [nginx](https://github.com/nginx/nginx) (BSD-2-Clause), [Podman](https://github.com/containers/podman) (Apache-2.0), [Alpine Linux](https://alpinelinux.org/) packages (their own licences), [Redis](https://redis.io/legal/licenses/) (RSALv2, SSPLv1 or AGPLv3) and the [OpenWrt ImageBuilder](https://github.com/openwrt/docker) images. `cors_wrapper.py` follows the approach in [Dariusz Więckiewicz's article](https://dariusz.wieckiewicz.org/en/building-your-own-asu-openwrt/). This project is independent of the OpenWrt project.
