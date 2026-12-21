@@ -43,7 +43,7 @@
           <mxGeometry x="545" y="740" width="300" height="70" as="geometry" />
         </mxCell>
 
-        <mxCell id="e1" value="① HTTPS :443&lt;br&gt;build request, image download" style="edgeStyle=orthogonalEdgeStyle;html=1;strokeColor=#d9822b;strokeWidth=3;fontSize=16;endArrow=block;startArrow=block;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="router" target="caddy">
+        <mxCell id="e1" value="① HTTPS :443 (:80 forwards)&lt;br&gt;build request, image download" style="edgeStyle=orthogonalEdgeStyle;html=1;strokeColor=#d9822b;strokeWidth=3;fontSize=16;endArrow=block;startArrow=block;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="router" target="caddy">
           <mxGeometry relative="1" as="geometry"><mxPoint x="0" y="-50" as="offset" /></mxGeometry>
         </mxCell>
         <mxCell id="e1b" value="HTTP :8000" style="edgeStyle=orthogonalEdgeStyle;html=1;strokeColor=#d9822b;strokeWidth=3;fontSize=16;endArrow=block;startArrow=block;labelBackgroundColor=#e3f6ea;" edge="1" parent="1" source="caddy" target="server">

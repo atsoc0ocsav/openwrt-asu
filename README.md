@@ -49,7 +49,7 @@ Green services share the `backend` network, purple ones the `build` network, and
 
 | Service | Image | Role |
 |---|---|---|
-| `proxy` | `nginx:1.30.9-alpine-slim` | HTTPS on port 443 with the certificate in `certs/`. The only published port. |
+| `proxy` | `nginx:1.30.9-alpine-slim` | HTTPS on port 443 with the certificate in `certs/`, and port 80 forwarding to it. The only published ports. |
 | `redis` | `redis:8.12.2-alpine` | Job queue and build cache. Not published. |
 | `server` | `openwrt/asu` (pinned digest) | API and web UI, started through `cors_wrapper.py`. Not published; only the proxy reaches it. |
 | `worker` | `openwrt/asu` (pinned digest) | `rqworker` that runs the builds. Scale with `--scale worker=N`. |
@@ -85,7 +85,9 @@ The LuCI Attended Sysupgrade page runs in the browser on the router's own addres
 
 ### HTTPS
 
-[nginx](https://nginx.org/) (the `alpine-slim` image, one worker process) listens on port 443, serves the certificate in `certs/` ([nginx.conf](nginx.conf)) and forwards plain HTTP to the server over the `backend` network. It passes `Host` and `X-Forwarded-Proto`, and the server runs uvicorn with `--proxy-headers`, so the redirects it issues for a missing trailing slash point at `https://<hostname>/...` and not at an internal `http://` address. Proxy buffering is off, so firmware downloads stream through instead of being spooled to disk. It idles at about 4 MiB.
+[nginx](https://nginx.org/) (the `alpine-slim` image, one worker process) listens on port 443, serves the certificate in `certs/` ([nginx.conf](nginx.conf)) and forwards plain HTTP to the server over the `backend` network.
+
+Port 80 answers every request with a `308 Permanent Redirect` to the same path on `https://` ([nginx-http-redirect.conf.template](nginx-http-redirect.conf.template)). 308 rather than 301 keeps the method and body, so a build `POST` sent to `http://` arrives at HTTPS as a `POST`. The redirect names the HTTPS port explicitly (`https://<hostname>:443/...`), taken from `ASU_HTTPS_PORT`, so it stays right when you move HTTPS to another port. Point routers at `https://` anyway: the forward is for people typing the address in a browser. It passes `Host` and `X-Forwarded-Proto`, and the server runs uvicorn with `--proxy-headers`, so the redirects it issues for a missing trailing slash point at `https://<hostname>/...` and not at an internal `http://` address. Proxy buffering is off, so firmware downloads stream through instead of being spooled to disk. It idles at about 4 MiB.
 
 nginx looks up the server's address once, at start. Compose restarts it whenever the server container is recreated (`depends_on` with `restart: true`), so it never keeps a stale address.
 
@@ -116,7 +118,7 @@ The build containers that Podman starts sit in a child cgroup of the `podman` co
 
 ### Security notes
 
-- **Published port.** Only the nginx proxy is published, on `127.0.0.1:443` by default. Set `ASU_BIND` in `.env` to the host's LAN address so routers on that LAN can reach it. The ASU API has no authentication by design (the public server is anonymous too), so anyone who can reach the port can queue builds and download images. Keep it on a trusted LAN and do not port-forward it.
+- **Published ports.** Only the nginx proxy is published, on `127.0.0.1:443` and `127.0.0.1:80` (forward only) by default. Set `ASU_BIND` in `.env` to the host's LAN address so routers on that LAN can reach it. The ASU API has no authentication by design (the public server is anonymous too), so anyone who can reach the port can queue builds and download images. Keep it on a trusted LAN and do not port-forward it.
 - **Privileged Podman.** The `podman` container runs privileged, which is root-equivalent on the host. It shares no network with Redis, the server or the worker, only the socket volume. Anything that can write to that socket can start containers, and only the worker mounts it.
 - **Build containers** run with all capabilities dropped, `no-new-privileges`, a tmpfs work directory and the `asu-build` network. They reach the internet through the `build` network, and Docker's isolation between bridge networks keeps them away from Redis (checked on a finch VM: TCP to Redis fails, TCP to `downloads.openwrt.org:443` succeeds).
 - **TLS private key** lives in `certs/key.pem`, gitignored and mounted read-only into the proxy only.
@@ -144,6 +146,7 @@ The build containers that Podman starts sit in a child cgroup of the `podman` co
 |---|---|
 | `compose.yaml` | The stack. |
 | `nginx.conf` | HTTPS front end. |
+| `nginx-http-redirect.conf.template` | Port 80 forward to HTTPS, rendered by the nginx image at start. |
 | `images/podman/` | Dockerfile and `containers.conf` for the Alpine Podman image. |
 | `certs/` | Your `cert.pem` and `key.pem` (gitignored). |
 | `asu.toml` | ASU settings for server and worker. |
@@ -158,7 +161,7 @@ The build containers that Podman starts sit in a child cgroup of the `podman` co
 - 2 CPU cores and 3 GB RAM (upstream recommends 4 cores and 4 GB for a busier server); a build takes a few minutes.
 - Disk: every target and version you build pulls its own ImageBuilder image into the `podman-storage` volume, and they are large: for 25.12.7, `x86-64` is 454 MB compressed, `ramips-mt7621` 1505 MB and `mediatek-filogic` 1898 MB, several GB each once extracted. An upgrade to the next release pulls a new one and keeps the old until you prune. The stack's own images add about 580 MB. Upstream recommends 50 GB, 200 GB for many targets; 32 GB is enough for two or three router targets if you prune after each release.
 - Outbound HTTPS to `ghcr.io` and `downloads.openwrt.org`.
-- Port 443 free on the chosen address (TrueNAS, for one, serves its own UI there; set `ASU_HTTPS_PORT` or bind another address).
+- Ports 443 and 80 free on the chosen address (TrueNAS, for one, serves its own UI there; set `ASU_HTTPS_PORT` and `ASU_HTTP_PORT`, or bind another address).
 - A certificate for the server's hostname and a DNS record pointing that name at the host.
 
 ### Proxmox LXC host
@@ -233,6 +236,9 @@ docker compose ps
 
 # should print JSON with "latest" and "branches"
 curl -s https://asu.example.lan/json/v1/overview.json
+
+# should print a 308 with a Location on https://
+curl -sI http://asu.example.lan/
 
 # nested-container check: the build path works if this prints JSON
 docker compose exec podman podman run --rm --network asu-build docker.io/library/alpine:3 wget -qO- https://downloads.openwrt.org/.versions.json
