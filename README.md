@@ -23,6 +23,8 @@ A Docker Compose stack that runs your own [OpenWrt Attended Sysupgrade (ASU)](ht
     - [Pointing a router at it](#pointing-a-router-at-it)
     - [Operating it](#operating-it)
     - [Traps worth knowing](#traps-worth-knowing)
+- [Licence](#licence)
+    - [Third-party software](#third-party-software)
 
 ## The solution
 
@@ -191,7 +193,7 @@ If the `podman` container fails to start builds with a mount or permission error
 ### Deploying
 
 ```sh
-git clone git@github.com:atsoc0ocsav/openwrt-asu.git
+git clone https://github.com/atsoc0ocsav/openwrt-asu.git
 cd openwrt-asu
 
 # set ASU_HOSTNAME, and ASU_BIND to the host's LAN address, e.g. 192.168.1.12
@@ -254,7 +256,8 @@ docker compose logs -f worker
 # two builds in parallel
 docker compose up -d --scale worker=2
 
-# update after changing the pinned images in compose.yaml
+# update from this repository (.env and certs/ are not tracked, so they stay)
+git pull
 docker compose pull
 docker compose up -d
 
@@ -275,3 +278,15 @@ docker compose exec podman podman image prune -a
 - **PID limits sit under `deploy.resources.limits.pids`**, not `pids_limit`: finch's Compose (nerdctl) rejected `pids_limit` next to a `deploy` block ("can't set distinct values"). nerdctl also ignores the `pids` value, so check it with `docker inspect` on a real Docker host.
 - **First build per target is slower**, because it pulls the ImageBuilder image; `job_timeout` is raised to 30 minutes for that reason.
 - **SNAPSHOT is enabled** like on the public server. Routers on a release stay on releases unless someone requests a SNAPSHOT build.
+
+## Licence
+
+This work is licensed under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) (full text in [LICENSE](LICENSE), summary in [NOTICE](NOTICE)). It is source-available, not OSI open source.
+
+- **Allowed:** use, copy, modify and share it for non-commercial purposes, including running it for your own network.
+- **Required:** credit the author, and release adaptations under the same licence.
+- **Not allowed without written permission:** commercial use, such as selling it or offering it as a paid service.
+
+### Third-party software
+
+The repository holds no third-party code. The container images it pulls keep their own licences: [openwrt/asu](https://github.com/openwrt/asu) (GPL-2.0), [Caddy](https://github.com/caddyserver/caddy) (Apache-2.0), [Podman](https://github.com/containers/podman) (Apache-2.0), [Redis Stack](https://redis.io/legal/licenses/) and the [OpenWrt ImageBuilder](https://github.com/openwrt/docker) images. `cors_wrapper.py` follows the approach in [Dariusz Więckiewicz's article](https://dariusz.wieckiewicz.org/en/building-your-own-asu-openwrt/). This project is independent of the OpenWrt project.
