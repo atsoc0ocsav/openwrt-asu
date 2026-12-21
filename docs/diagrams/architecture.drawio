@@ -13,35 +13,41 @@
         </mxCell>
 
         <mxCell id="host" value="&lt;b&gt;🖥️ Docker host: compose project openwrt-asu&lt;/b&gt;" style="rounded=1;arcSize=3;whiteSpace=wrap;html=1;fillColor=#fafafa;strokeColor=#808080;strokeWidth=2;fontSize=18;verticalAlign=bottom;align=left;spacingLeft=14;spacingBottom=10;" vertex="1" parent="1">
-          <mxGeometry x="20" y="200" width="900" height="570" as="geometry" />
+          <mxGeometry x="20" y="200" width="900" height="700" as="geometry" />
         </mxCell>
 
         <mxCell id="backend" value="&lt;b&gt;backend network&lt;/b&gt;" style="rounded=1;arcSize=4;whiteSpace=wrap;html=1;fillColor=#e3f6ea;strokeColor=#1f8f4e;strokeWidth=1;dashed=1;fontSize=18;verticalAlign=top;align=left;spacingLeft=12;spacingTop=4;" vertex="1" parent="1">
-          <mxGeometry x="50" y="250" width="420" height="460" as="geometry" />
+          <mxGeometry x="50" y="250" width="420" height="590" as="geometry" />
         </mxCell>
         <mxCell id="build" value="&lt;b&gt;build network&lt;/b&gt;" style="rounded=1;arcSize=4;whiteSpace=wrap;html=1;fillColor=#efe6fb;strokeColor=#7b3fb3;strokeWidth=1;dashed=1;fontSize=18;verticalAlign=top;align=right;spacingRight=12;spacingTop=4;" vertex="1" parent="1">
-          <mxGeometry x="500" y="250" width="400" height="460" as="geometry" />
+          <mxGeometry x="500" y="250" width="400" height="590" as="geometry" />
         </mxCell>
 
+        <mxCell id="caddy" value="&lt;b&gt;caddy&lt;/b&gt;&lt;br&gt;TLS with your certificate" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#1f8f4e;strokeWidth=2;fontSize=18;" vertex="1" parent="1">
+          <mxGeometry x="190" y="300" width="240" height="70" as="geometry" />
+        </mxCell>
         <mxCell id="server" value="&lt;b&gt;server&lt;/b&gt;&lt;br&gt;ASU API + web UI,&lt;br&gt;CORS wrapper" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#1f8f4e;strokeWidth=2;fontSize=18;" vertex="1" parent="1">
-          <mxGeometry x="190" y="300" width="240" height="90" as="geometry" />
+          <mxGeometry x="190" y="430" width="240" height="90" as="geometry" />
         </mxCell>
         <mxCell id="redis" value="&lt;b&gt;redis&lt;/b&gt;&lt;br&gt;job queue + build cache" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#1f8f4e;strokeWidth=2;fontSize=18;" vertex="1" parent="1">
-          <mxGeometry x="190" y="460" width="240" height="70" as="geometry" />
+          <mxGeometry x="190" y="590" width="240" height="70" as="geometry" />
         </mxCell>
         <mxCell id="worker" value="&lt;b&gt;worker&lt;/b&gt;&lt;br&gt;rq worker, drives builds" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#1f8f4e;strokeWidth=2;fontSize=18;" vertex="1" parent="1">
-          <mxGeometry x="190" y="610" width="240" height="70" as="geometry" />
+          <mxGeometry x="190" y="740" width="240" height="70" as="geometry" />
         </mxCell>
 
         <mxCell id="ib" value="&lt;b&gt;ImageBuilder container&lt;/b&gt;&lt;br&gt;one per build, no capabilities,&lt;br&gt;Podman network asu-build" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#7b3fb3;strokeWidth=2;fontSize=18;" vertex="1" parent="1">
-          <mxGeometry x="545" y="440" width="300" height="90" as="geometry" />
+          <mxGeometry x="545" y="570" width="300" height="90" as="geometry" />
         </mxCell>
         <mxCell id="podman" value="&lt;b&gt;podman&lt;/b&gt;&lt;br&gt;privileged Podman API service" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#7b3fb3;strokeWidth=2;fontSize=18;" vertex="1" parent="1">
-          <mxGeometry x="545" y="610" width="300" height="70" as="geometry" />
+          <mxGeometry x="545" y="740" width="300" height="70" as="geometry" />
         </mxCell>
 
-        <mxCell id="e1" value="① HTTP :8000&lt;br&gt;build request, image download" style="edgeStyle=orthogonalEdgeStyle;html=1;strokeColor=#d9822b;strokeWidth=3;fontSize=16;endArrow=block;startArrow=block;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="router" target="server">
+        <mxCell id="e1" value="① HTTPS :443&lt;br&gt;build request, image download" style="edgeStyle=orthogonalEdgeStyle;html=1;strokeColor=#d9822b;strokeWidth=3;fontSize=16;endArrow=block;startArrow=block;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="router" target="caddy">
           <mxGeometry relative="1" as="geometry"><mxPoint x="0" y="-50" as="offset" /></mxGeometry>
+        </mxCell>
+        <mxCell id="e1b" value="HTTP :8000" style="edgeStyle=orthogonalEdgeStyle;html=1;strokeColor=#d9822b;strokeWidth=3;fontSize=16;endArrow=block;startArrow=block;labelBackgroundColor=#e3f6ea;" edge="1" parent="1" source="caddy" target="server">
+          <mxGeometry relative="1" as="geometry" />
         </mxCell>
         <mxCell id="e2" value="② queue job" style="edgeStyle=orthogonalEdgeStyle;html=1;strokeColor=#1f8f4e;strokeWidth=3;fontSize=16;endArrow=block;labelBackgroundColor=#e3f6ea;" edge="1" parent="1" source="server" target="redis">
           <mxGeometry relative="1" as="geometry" />
@@ -60,7 +66,7 @@
         </mxCell>
         <mxCell id="e7" value="⑦ firmware&lt;br&gt;files" style="edgeStyle=orthogonalEdgeStyle;html=1;strokeColor=#808080;strokeWidth=2;dashed=1;fontSize=16;endArrow=block;labelBackgroundColor=#e3f6ea;exitX=0;exitY=0.5;entryX=0;entryY=0.5;" edge="1" parent="1" source="worker" target="server">
           <mxGeometry relative="1" as="geometry">
-            <Array as="points"><mxPoint x="110" y="645" /><mxPoint x="110" y="345" /></Array>
+            <Array as="points"><mxPoint x="110" y="775" /><mxPoint x="110" y="475" /></Array>
             <mxPoint x="0" y="0" as="offset" />
           </mxGeometry>
         </mxCell>
