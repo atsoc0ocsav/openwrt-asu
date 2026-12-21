@@ -2,7 +2,7 @@
 
 A Docker Compose stack that runs your own [OpenWrt Attended Sysupgrade (ASU)](https://github.com/openwrt/asu) server on any Docker host, so routers build their upgrade images locally instead of waiting in the queue of the public `sysupgrade.openwrt.org`. It follows [Dariusz Więckiewicz's write-up](https://dariusz.wieckiewicz.org/en/building-your-own-asu-openwrt/) but needs no Podman install, no rootless socket and no linger setup on the host: a Podman service runs as one more container. Routers reach it over HTTPS on port 443 with your certificate, and every container has CPU, memory and process limits.
 
-**Status:** the stack starts, serves the API over HTTPS with CORS headers, applies the CPU and memory limits (PID limits not yet confirmed, see [Traps](#traps-worth-knowing)), queues builds and runs ASU-shaped build containers with internet egress and no route to Redis (tested 2026-12-21 on an arm64 Docker VM). A full firmware build needs an x86_64 host, because OpenWrt publishes the ImageBuilder images for amd64 only; that end-to-end build is not yet tested.
+**Status:** working. On 2026-12-21 it built a 157-package OpenWrt 25.12.7 `ath79-generic` image end to end (8 min 45 s) in an unprivileged Proxmox VE 9.3 LXC container with Docker 29.10 and Compose 5.8, serving it over HTTPS; the CPU, memory and PID limits all applied there. Earlier checks on an arm64 VM covered CORS, the HTTP forward and the build network's isolation from Redis.
 
 ## Contents
 
@@ -23,6 +23,7 @@ A Docker Compose stack that runs your own [OpenWrt Attended Sysupgrade (ASU)](ht
     - [Deploying](#deploying)
     - [Pointing a router at it](#pointing-a-router-at-it)
     - [Operating it](#operating-it)
+        - [Building on demand](#building-on-demand)
     - [Traps worth knowing](#traps-worth-knowing)
 - [Licence](#licence)
     - [Third-party software](#third-party-software)
@@ -159,16 +160,16 @@ The build containers that Podman starts sit in a child cgroup of the `podman` co
 
 - An x86_64 Linux host with Docker Engine and the Compose plugin (ImageBuilder images exist only for amd64).
 - 2 CPU cores and 3 GB RAM (upstream recommends 4 cores and 4 GB for a busier server); a build takes a few minutes.
-- Disk: every target and version you build pulls its own ImageBuilder image into the `podman-storage` volume, and they are large: for 25.12.7, `x86-64` is 454 MB compressed, `ramips-mt7621` 1505 MB and `mediatek-filogic` 1898 MB, several GB each once extracted. An upgrade to the next release pulls a new one and keeps the old until you prune. The stack's own images add about 580 MB. Upstream recommends 50 GB, 200 GB for many targets; 32 GB is enough for two or three router targets if you prune after each release.
+- Disk: every target and version you build pulls its own ImageBuilder image into the `podman-storage` volume, and they are large: for 25.12.7, `x86-64` is 454 MB compressed, `ramips-mt7621` 1505 MB and `mediatek-filogic` 1898 MB, several GB each once extracted. An upgrade to the next release pulls a new one and keeps the old until you prune. The stack's own images add about 580 MB. Upstream recommends 50 GB, 200 GB for many targets; 32 GB is enough for two or three router targets if you prune after each release. If you prune after every build session (see [Building on demand](#building-on-demand)), only one image is ever stored and 8 GB is enough for a single target: an 8 GB container measured 73% full with the 2.19 GB `ath79-generic` image in place.
 - Outbound HTTPS to `ghcr.io` and `downloads.openwrt.org`.
 - Ports 443 and 80 free on the chosen address (TrueNAS, for one, serves its own UI there; set `ASU_HTTPS_PORT` and `ASU_HTTP_PORT`, or bind another address).
 - A certificate for the server's hostname and a DNS record pointing that name at the host.
 
 ### Proxmox LXC host
 
-The stack runs in an unprivileged LXC container with Docker. Proxmox's own guidance prefers a VM for Docker, and this stack nests one level deeper than usual (privileged Podman inside Docker inside LXC), so treat the LXC route as the one to try first and a VM as the fallback.
+The stack runs in an unprivileged LXC container with Docker. Proxmox's own guidance prefers a VM for Docker, and this stack nests one level deeper than usual (privileged Podman inside Docker inside LXC). It works: the build in the status line ran in such a container on Proxmox VE 9.3, with 2 cores, 2 GB of RAM and an 8 GB disk. A VM remains the fallback if a future Proxmox or kernel update breaks the nesting.
 
-Create the container on the Proxmox host. `nesting=1` lets Docker run inside it and `keyctl=1` is required for Docker in an unprivileged container. Replace the ID, storage, bridge and VLAN with yours:
+Create the container on the Proxmox host. `nesting=1` lets Docker run inside it. `keyctl=1` is often recommended for Docker in an unprivileged container, though the tested container ran with `nesting=1` alone. Replace the ID, storage, bridge and VLAN with yours:
 
 ```sh
 # Debian 13 template
@@ -295,6 +296,27 @@ docker compose exec proxy nginx -s reload
 docker compose exec podman podman image prune -a
 ```
 
+#### Building on demand
+
+If you upgrade a few routers now and then, the server does not need to run in between. Start the host, build, free the ImageBuilder image and shut the host down again. The containers come back by themselves when Docker starts (`restart: unless-stopped`), so there is nothing to run in the stack after a boot.
+
+```sh
+# on the Proxmox host
+pct start <id>
+
+# in the container: wait until podman, redis and server show healthy
+cd openwrt-asu
+docker compose ps
+
+# run the upgrade from LuCI or owut on each router, then free the ImageBuilder image
+docker compose exec podman podman image prune -a
+
+# back on the Proxmox host
+pct shutdown <id>
+```
+
+`podman image prune -a` removes every image no container is using, so it only runs between builds. The price is that each build downloads its ImageBuilder image again. A measured build for one `ath79-generic` device took 8 min 45 s on a 2-core LXC container: 1 min 50 s to pull the 2.19 GB image, the rest to build a 157-package image. Routers of the same target share one image, so several devices of one model cost one download per session. Finished firmware stays in the `asu-public` volume and is small (about 10 MB per image).
+
 ### Traps worth knowing
 
 - **A failed build stays cached for an hour** (`build_failure_ttl`). After fixing the cause, LuCI still shows the old error; on the router run `rm -rf /tmp/owut* /tmp/attended*` (or reboot), and on the server lower `build_failure_ttl` or change the package list to get a new request hash.
@@ -302,7 +324,7 @@ docker compose exec podman podman image prune -a
 - **arm64 hosts** (Apple Silicon, Raspberry Pi) start the stack, but every build fails with `no image found in image index for architecture "arm64"`. Running the `podman` service under amd64 emulation does not help: `crun` fails with "Failed to re-execute libcrun via memory file descriptor".
 - **Use the hostname, not the IP.** The certificate names the host, so `https://192.168.1.12/` fails certificate verification on the router and in the browser.
 - **A certificate swap needs a reload.** nginx reads `certs/` at start, so run `docker compose exec proxy nginx -s reload` after renewing.
-- **PID limits sit under `deploy.resources.limits.pids`**, not `pids_limit`: finch's Compose (nerdctl) rejected `pids_limit` next to a `deploy` block ("can't set distinct values"). nerdctl also ignores the `pids` value, so check it with `docker inspect` on a real Docker host.
+- **PID limits sit under `deploy.resources.limits.pids`**, not `pids_limit`: finch's Compose (nerdctl) rejected `pids_limit` next to a `deploy` block ("can't set distinct values"), and nerdctl also ignores the `pids` value. Docker Compose applies it (checked with `docker inspect --format '{{.HostConfig.PidsLimit}}'`).
 - **First build per target is slower**, because it pulls the ImageBuilder image; `job_timeout` is raised to 30 minutes for that reason.
 - **SNAPSHOT is enabled** like on the public server. Routers on a release stay on releases unless someone requests a SNAPSHOT build.
 
