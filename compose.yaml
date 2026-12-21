@@ -1,7 +1,7 @@
 # OpenWrt Attended Sysupgrade (ASU) server, self-contained for any Docker host.
 #
 # Services:
-#   caddy   - HTTPS on port 443 with your certificate; the only published port
+#   proxy   - nginx, HTTPS on port 443 with your certificate; the only published port
 #   server  - the API and web UI that LuCI / owut talk to (wrapped to send CORS headers)
 #   redis   - job queue and build cache (private network only, never published)
 #   worker  - takes build jobs from Redis and drives the ImageBuilder containers
@@ -27,29 +27,30 @@ x-asu: &asu
     - backend
 
 services:
-  caddy:
-    image: docker.io/library/caddy:2.11.9-alpine
+  proxy:
+    image: docker.io/library/nginx:1.30.9-alpine-slim
     restart: unless-stopped
-    environment:
-      ASU_HOSTNAME: ${ASU_HOSTNAME:?set ASU_HOSTNAME in .env}
     volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
       - ./certs:/certs:ro
-      - caddy-data:/data
     ports:
       # Loopback by default. Set ASU_BIND in .env to the host's LAN address so
       # routers can reach it.
       - "${ASU_BIND:-127.0.0.1}:${ASU_HTTPS_PORT:-443}:443"
     networks:
       - backend
+    # nginx resolves "server" once at start, so restart it whenever the
+    # server container is recreated (and gets a new address).
     depends_on:
-      - server
+      server:
+        condition: service_healthy
+        restart: true
     deploy:
       resources:
         limits:
-          cpus: "${CADDY_CPUS:-0.5}"
-          memory: ${CADDY_MEMORY:-128M}
-          pids: 256
+          cpus: "${PROXY_CPUS:-0.25}"
+          memory: ${PROXY_MEMORY:-32M}
+          pids: 64
 
   redis:
     image: docker.io/redis/redis-stack-server:7.4.0-v8
@@ -117,7 +118,7 @@ services:
     # cors_wrapper adds Access-Control-Allow-Origin to every response, which the
     # LuCI Attended Sysupgrade page needs because it calls this server from the
     # router's own origin. The proxy headers make redirects keep https://.
-    # Not published: only Caddy, on the backend network, reaches it.
+    # Not published: only the proxy, on the backend network, reaches it.
     command:
       - uv
       - run
@@ -182,7 +183,6 @@ networks:
   build:
 
 volumes:
-  caddy-data:
   redis-data:
   asu-public:
   podman-storage:
