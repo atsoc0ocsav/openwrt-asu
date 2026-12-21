@@ -18,6 +18,7 @@ A Docker Compose stack that runs your own [OpenWrt Attended Sysupgrade (ASU)](ht
 - [The project](#the-project)
     - [Repository layout](#repository-layout)
     - [Requirements](#requirements)
+    - [Proxmox LXC host](#proxmox-lxc-host)
     - [Deploying](#deploying)
     - [Pointing a router at it](#pointing-a-router-at-it)
     - [Operating it](#operating-it)
@@ -82,13 +83,15 @@ Each service has a CPU, memory and process (PID) limit under `deploy.resources.l
 
 | Service | CPUs | Memory | PIDs | Notes |
 |---|---|---|---|---|
-| `podman` | 2 | 4G | 4096 | Holds every build container, so this caps all builds together. |
+| `podman` | 2 | 2G | 4096 | Holds every build container, so this caps all builds together. |
 | `worker` | 1 | 512M | 256 | Only drives builds. |
 | `server` | 1 | 512M | 256 | |
 | `redis` | 0.5 | 256M | 128 | Redis itself stops at `maxmemory 200mb` with `noeviction`, so it refuses writes instead of evicting queued jobs or being OOM-killed. |
 | `caddy` | 0.5 | 128M | 256 | |
 
-The build containers that Podman starts sit in a child cgroup of the `podman` container (checked: the nested container's cgroup is a descendant of the one with the 4G limit), so they cannot exceed its limits. This relies on cgroup v2 with Docker's default private cgroup namespace; on a cgroup v1 host a privileged container sees the host's hierarchy, and that guarantee no longer holds. When you run more than one worker, raise `PODMAN_CPUS` and `PODMAN_MEMORY` by about 1 CPU and 2G per extra worker.
+The Podman daemon itself uses well under 100 MB. The `podman` limit is headroom for the build it runs: ImageBuilder installing packages into a root filesystem of a few tens of MB, `mksquashfs`, and the tmpfs directory holding the output images. 2G for one build is an estimate, not a measurement; read the real peak with `docker stats` during the first build and adjust. Page cache from pulling the large ImageBuilder images also counts against the limit, but the kernel reclaims it instead of killing the build. Limits are ceilings, not reservations, so a generous one costs nothing while idle.
+
+The build containers that Podman starts sit in a child cgroup of the `podman` container (checked: the nested container's cgroup is a descendant of the one with the limit), so they cannot exceed its limits. This relies on cgroup v2 with Docker's default private cgroup namespace; on a cgroup v1 host a privileged container sees the host's hierarchy, and that guarantee no longer holds. When you run more than one worker, raise `PODMAN_CPUS` and `PODMAN_MEMORY` by about 1 CPU and 1 to 2G per extra worker.
 
 ### Security notes
 
@@ -130,11 +133,60 @@ The build containers that Podman starts sit in a child cgroup of the `podman` co
 ### Requirements
 
 - An x86_64 Linux host with Docker Engine and the Compose plugin (ImageBuilder images exist only for amd64).
-- 2 CPU cores and 4 GB RAM (upstream recommends 4 cores); a build takes a few minutes.
-- Disk: every target and version you build pulls its own ImageBuilder image of a few hundred MB into the `podman-storage` volume. Upstream recommends 50 GB, 200 GB for many targets.
+- 2 CPU cores and 3 GB RAM (upstream recommends 4 cores and 4 GB for a busier server); a build takes a few minutes.
+- Disk: every target and version you build pulls its own ImageBuilder image into the `podman-storage` volume, and they are large: for 25.12.7, `x86-64` is 454 MB compressed, `ramips-mt7621` 1505 MB and `mediatek-filogic` 1898 MB, several GB each once extracted. An upgrade to the next release pulls a new one and keeps the old until you prune. The base images add about 1.5 GB. Upstream recommends 50 GB, 200 GB for many targets; 32 GB is enough for two or three router targets if you prune after each release.
 - Outbound HTTPS to `ghcr.io` and `downloads.openwrt.org`.
 - Port 443 free on the chosen address (TrueNAS, for one, serves its own UI there; set `ASU_HTTPS_PORT` or bind another address).
 - A certificate for `ASU_HOSTNAME` and a DNS record pointing that name at the host.
+
+### Proxmox LXC host
+
+The stack runs in an unprivileged LXC container with Docker. Proxmox's own guidance prefers a VM for Docker, and this stack nests one level deeper than usual (privileged Podman inside Docker inside LXC), so treat the LXC route as the one to try first and a VM as the fallback.
+
+Create the container on the Proxmox host. `nesting=1` lets Docker run inside it and `keyctl=1` is required for Docker in an unprivileged container. Replace the ID, storage, bridge and VLAN with yours:
+
+```sh
+# Debian 13 template
+pveam update
+pveam available --section system | grep debian-13
+pveam download local debian-13-standard_13.1-2_amd64.tar.zst
+
+pct create 110 local:vztmpl/debian-13-standard_13.1-2_amd64.tar.zst --hostname asu --unprivileged 1 --features nesting=1,keyctl=1 --cores 2 --memory 3072 --swap 512 --rootfs local-lvm:32 --net0 name=eth0,bridge=vmbr0,ip=dhcp,tag=<vlan> --onboot 1
+pct start 110
+pct enter 110
+```
+
+Take the template file name from the `pveam available` output; the one above is an example. 3 GB of RAM covers the services plus one build with room to spare (the limits above add up to about 3.4 GB, but they are ceilings, and the services idle far below them). On LVM-thin storage the 32 GB disk is allocated as it fills, so check the pool has that much free (`lvs`), because a full thin pool makes every guest on it read-only.
+
+Inside the container, install Docker from Docker's own repository ([docs](https://docs.docker.com/engine/install/debian/)):
+
+```sh
+apt update
+apt install -y ca-certificates curl git
+install -m 0755 -d /etc/apt/keyrings
+curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
+chmod a+r /etc/apt/keyrings/docker.asc
+
+tee /etc/apt/sources.list.d/docker.sources <<EOF
+Types: deb
+URIs: https://download.docker.com/linux/debian
+Suites: $(. /etc/os-release && echo "$VERSION_CODENAME")
+Components: stable
+Architectures: $(dpkg --print-architecture)
+Signed-By: /etc/apt/keyrings/docker.asc
+EOF
+
+apt update
+apt install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+
+# both should print a version
+docker version
+docker compose version
+```
+
+Then follow [Deploying](#deploying), and run the nested-container check in it before pointing a router at the server.
+
+If the `podman` container fails to start builds with a mount or permission error, the LXC's AppArmor profile is the likely cause. The options are, in order of preference: run the stack in a VM; or set `lxc.apparmor.profile: unconfined` in `/etc/pve/lxc/<id>.conf` and restart the container, which removes AppArmor's protection of the Proxmox host from this container.
 
 ### Deploying
 
@@ -159,6 +211,9 @@ docker compose ps
 
 # should print JSON with "latest" and "branches"
 curl -s https://asu.example.lan/json/v1/overview.json
+
+# nested-container check: the build path works if this prints JSON
+docker compose exec podman podman run --rm --network asu-build docker.io/library/alpine:3 wget -qO- https://downloads.openwrt.org/.versions.json
 ```
 
 The web UI at `https://<ASU_HOSTNAME>/` looks like the public server's.
