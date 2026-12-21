@@ -32,13 +32,18 @@ services:
   proxy:
     image: docker.io/library/nginx:1.30.9-alpine-slim
     restart: unless-stopped
+    environment:
+      # Used by the HTTP to HTTPS forward to build the https:// URL.
+      ASU_HTTPS_PORT: ${ASU_HTTPS_PORT:-443}
     volumes:
       - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx-http-redirect.conf.template:/etc/nginx/templates/http-redirect.conf.template:ro
       - ./certs:/certs:ro
     ports:
       # Loopback by default. Set ASU_BIND in .env to the host's LAN address so
-      # routers can reach it.
+      # routers can reach it. Port 80 only forwards to HTTPS.
       - "${ASU_BIND:-127.0.0.1}:${ASU_HTTPS_PORT:-443}:443"
+      - "${ASU_BIND:-127.0.0.1}:${ASU_HTTP_PORT:-80}:80"
     networks:
       - backend
     # nginx resolves "server" once at start, so restart it whenever the

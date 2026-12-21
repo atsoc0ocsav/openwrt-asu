@@ -1,0 +1,12 @@
+# Plain HTTP on port 80: forward everything to HTTPS.
+# The image's entrypoint renders this to /etc/nginx/conf.d/http-redirect.conf
+# at start, filling in ASU_HTTPS_PORT from the environment (envsubst).
+# 308 keeps the method and body, so a POST to http:// still arrives as a POST.
+
+server {
+    listen 80;
+
+    location / {
+        return 308 https://$host:${ASU_HTTPS_PORT}$request_uri;
+    }
+}
