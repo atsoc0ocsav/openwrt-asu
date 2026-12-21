@@ -1,0 +1,25 @@
+OpenWrt ASU on prem: Docker Compose stack for a self-hosted Attended Sysupgrade server
+Copyright (c) 2026 Vasco Craveiro Costa
+
+Licensed under the Creative Commons Attribution-NonCommercial-ShareAlike 4.0
+International licence (CC BY-NC-SA 4.0). Summary: https://creativecommons.org/licenses/by-nc-sa/4.0/
+
+You may use, share and adapt this work for non-commercial purposes, with
+attribution, and you must distribute adaptations under this same licence.
+Commercial use is not permitted without written permission from the copyright
+holder.
+
+Third-party software. This repository contains no third-party code; it only
+refers to container images that are pulled at run time and keep their own
+licences:
+  - openwrt/asu (OpenWrt Attended Sysupgrade server): GPL-2.0
+  - Caddy: Apache-2.0
+  - Podman (quay.io/podman/stable): Apache-2.0
+  - Redis Stack Server: see https://redis.io/legal/licenses/
+  - OpenWrt ImageBuilder images (ghcr.io/openwrt/imagebuilder): OpenWrt's licences
+
+cors_wrapper.py follows the approach in Dariusz Więckiewicz's article
+"Building your own Attended Sysupgrade server for an OpenWrt router"
+(https://dariusz.wieckiewicz.org/en/building-your-own-asu-openwrt/).
+OpenWrt is a name of its owner, used only to identify the software. This
+project is independent of the OpenWrt project.
