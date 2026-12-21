@@ -23,7 +23,7 @@
           <mxGeometry x="500" y="250" width="400" height="590" as="geometry" />
         </mxCell>
 
-        <mxCell id="caddy" value="&lt;b&gt;caddy&lt;/b&gt;&lt;br&gt;TLS with your certificate" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#1f8f4e;strokeWidth=2;fontSize=18;" vertex="1" parent="1">
+        <mxCell id="caddy" value="&lt;b&gt;proxy (nginx)&lt;/b&gt;&lt;br&gt;TLS with your certificate" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#1f8f4e;strokeWidth=2;fontSize=18;" vertex="1" parent="1">
           <mxGeometry x="190" y="300" width="240" height="70" as="geometry" />
         </mxCell>
         <mxCell id="server" value="&lt;b&gt;server&lt;/b&gt;&lt;br&gt;ASU API + web UI,&lt;br&gt;CORS wrapper" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#1f8f4e;strokeWidth=2;fontSize=18;" vertex="1" parent="1">

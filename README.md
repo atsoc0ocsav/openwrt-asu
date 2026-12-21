@@ -30,13 +30,13 @@ A Docker Compose stack that runs your own [OpenWrt Attended Sysupgrade (ASU)](ht
 
 ### Architecture
 
-<p align="center"><img src="docs/images/architecture.png" alt="The router calls Caddy over HTTPS on port 443, which forwards to the ASU server on port 8000. The server queues the job in Redis, the worker takes it and asks the Podman service, over a shared socket volume, to run an ImageBuilder container on the separate build network. That container pulls the image and packages from OpenWrt upstream. The worker writes the firmware to the asu-public volume, which the server serves to the router." width="680"></p>
+<p align="center"><img src="docs/images/architecture.png" alt="The router calls nginx over HTTPS on port 443, which forwards to the ASU server on port 8000. The server queues the job in Redis, the worker takes it and asks the Podman service, over a shared socket volume, to run an ImageBuilder container on the separate build network. That container pulls the image and packages from OpenWrt upstream. The worker writes the firmware to the asu-public volume, which the server serves to the router." width="680"></p>
 
 Green services share the `backend` network, purple ones the `build` network, and the dashed line is a shared volume rather than a network path. Source: [docs/diagrams/architecture.drawio](docs/diagrams/architecture.drawio).
 
 | Step | What happens |
 |---|---|
-| ① | LuCI or `owut` on the router sends a build request over HTTPS to Caddy, which terminates TLS and forwards it to the server on port 8000. The router later downloads the image from `/store/` the same way. |
+| ① | LuCI or `owut` on the router sends a build request over HTTPS to nginx, which terminates TLS and forwards it to the server on port 8000. The router later downloads the image from `/store/` the same way. |
 | ② | The server validates the request, answers from the cache when the same image was built before, and otherwise queues a job in Redis. |
 | ③ | The worker takes the job from Redis. |
 | ④ | The worker calls the Podman API through the socket in the `podman-socket` volume. |
@@ -48,9 +48,9 @@ Green services share the `backend` network, purple ones the `build` network, and
 
 | Service | Image | Role |
 |---|---|---|
-| `caddy` | `caddy:2.11.9-alpine` | HTTPS on port 443 with the certificate in `certs/`. The only published port. |
+| `proxy` | `nginx:1.30.9-alpine-slim` | HTTPS on port 443 with the certificate in `certs/`. The only published port. |
 | `redis` | `redis/redis-stack-server:7.4.0-v8` | Job queue and build cache. Not published. |
-| `server` | `openwrt/asu` (pinned digest) | API and web UI, started through `cors_wrapper.py`. Not published; only Caddy reaches it. |
+| `server` | `openwrt/asu` (pinned digest) | API and web UI, started through `cors_wrapper.py`. Not published; only the proxy reaches it. |
 | `worker` | `openwrt/asu` (pinned digest) | `rqworker` that runs the builds. Scale with `--scale worker=N`. |
 | `podman` | `quay.io/podman/stable:v6.2.1` | Privileged Podman API service. Creates the `asu-build` network on start and keeps the ImageBuilder images in the `podman-storage` volume. |
 
@@ -70,14 +70,18 @@ The LuCI Attended Sysupgrade page runs in the browser on the router's own addres
 
 ### HTTPS
 
-[Caddy](https://caddyserver.com/) listens on port 443, serves the certificate in `certs/` for `ASU_HOSTNAME` ([Caddyfile](Caddyfile)) and forwards plain HTTP to the server over the `backend` network. The server runs uvicorn with `--proxy-headers`, so the redirects it issues for a missing trailing slash point at `https://<host>/...` and not at an internal `http://` address. Caddy's automatic certificates (ACME) and admin API are off: a LAN-only host cannot pass Let's Encrypt's HTTP challenge, and you choose where the certificate comes from.
+[nginx](https://nginx.org/) (the `alpine-slim` image, one worker process) listens on port 443, serves the certificate in `certs/` ([nginx.conf](nginx.conf)) and forwards plain HTTP to the server over the `backend` network. It passes `Host` and `X-Forwarded-Proto`, and the server runs uvicorn with `--proxy-headers`, so the redirects it issues for a missing trailing slash point at `https://<hostname>/...` and not at an internal `http://` address. Proxy buffering is off, so firmware downloads stream through instead of being spooled to disk. It idles at about 4 MiB.
+
+nginx looks up the server's address once, at start. Compose restarts it whenever the server container is recreated (`depends_on` with `restart: true`), so it never keeps a stale address.
+
+nginx was chosen over Caddy because Caddy's main advantage, automatic certificates, cannot work here: a LAN-only host cannot pass Let's Encrypt's HTTP challenge. Measured idle on the same VM, nginx used 5.6 MiB and a 21 MB image against Caddy's 11.1 MiB and 64 MB.
 
 Any certificate the clients trust works. Two cases:
 
 - **Publicly trusted** (for example a Let's Encrypt certificate for a name in a public domain, obtained with a DNS challenge elsewhere): browsers and routers trust it with no extra step.
 - **Private CA** (for example the firewall's internal CA): the browser that opens LuCI needs the CA in its trust store, and so does every router, because `owut` and `uclient-fetch` only trust the files matching `/etc/ssl/certs/*.crt`. See [Pointing a router at it](#pointing-a-router-at-it).
 
-Either way, `ASU_HOSTNAME` must resolve to this host from the routers, typically through a host override in the LAN's DNS resolver.
+Either way, the hostname in the certificate must resolve to this host from the routers, typically through a host override in the LAN's DNS resolver.
 
 ### Resource limits
 
@@ -89,7 +93,7 @@ Each service has a CPU, memory and process (PID) limit under `deploy.resources.l
 | `worker` | 1 | 512M | 256 | Only drives builds. |
 | `server` | 1 | 512M | 256 | |
 | `redis` | 0.5 | 256M | 128 | Redis itself stops at `maxmemory 200mb` with `noeviction`, so it refuses writes instead of evicting queued jobs or being OOM-killed. |
-| `caddy` | 0.5 | 128M | 256 | |
+| `proxy` | 0.25 | 32M | 64 | nginx idles at about 4 MiB. |
 
 The Podman daemon itself uses well under 100 MB. The `podman` limit is headroom for the build it runs: ImageBuilder installing packages into a root filesystem of a few tens of MB, `mksquashfs`, and the tmpfs directory holding the output images. 2G for one build is an estimate, not a measurement; read the real peak with `docker stats` during the first build and adjust. Page cache from pulling the large ImageBuilder images also counts against the limit, but the kernel reclaims it instead of killing the build. Limits are ceilings, not reservations, so a generous one costs nothing while idle.
 
@@ -97,10 +101,10 @@ The build containers that Podman starts sit in a child cgroup of the `podman` co
 
 ### Security notes
 
-- **Published port.** Only Caddy is published, on `127.0.0.1:443` by default. Set `ASU_BIND` in `.env` to the host's LAN address so routers on that LAN can reach it. The ASU API has no authentication by design (the public server is anonymous too), so anyone who can reach the port can queue builds and download images. Keep it on a trusted LAN and do not port-forward it.
+- **Published port.** Only the nginx proxy is published, on `127.0.0.1:443` by default. Set `ASU_BIND` in `.env` to the host's LAN address so routers on that LAN can reach it. The ASU API has no authentication by design (the public server is anonymous too), so anyone who can reach the port can queue builds and download images. Keep it on a trusted LAN and do not port-forward it.
 - **Privileged Podman.** The `podman` container runs privileged, which is root-equivalent on the host. It shares no network with Redis, the server or the worker, only the socket volume. Anything that can write to that socket can start containers, and only the worker mounts it.
 - **Build containers** run with all capabilities dropped, `no-new-privileges`, a tmpfs work directory and the `asu-build` network. They reach the internet through the `build` network, and Docker's isolation between bridge networks keeps them away from Redis (checked on a finch VM: TCP to Redis fails, TCP to `downloads.openwrt.org:443` succeeds).
-- **TLS private key** lives in `certs/key.pem`, gitignored and mounted read-only into Caddy only.
+- **TLS private key** lives in `certs/key.pem`, gitignored and mounted read-only into the proxy only.
 - **Redis** has no password and is only on the `backend` network.
 - **Hardening option:** to avoid the privileged container, run Podman rootless on the host as upstream does, drop the `podman` service, and mount `/run/user/<uid>/podman/podman.sock` into the worker at `/var/podman.sock`. Create the `asu-build` network in that Podman too.
 
@@ -113,7 +117,7 @@ The build containers that Podman starts sit in a child cgroup of the `podman` co
 | `CONTAINER_SOCKET_PATH` variable | Socket linked to `/var/podman.sock` | Current ASU ignores that variable and only checks the two fixed paths. |
 | `PUBLIC_PATH=/app/public` | `/public` | Upstream default; server and worker share it through the `asu-public` volume. |
 | `openwrt/asu:latest` | Pinned digest | `latest` is the only tag, so pinning keeps a working stack from changing under you. |
-| Plain HTTP on port 8123, all interfaces | HTTPS on `127.0.0.1:443` through Caddy, configurable | Encrypted, private by default; 8123 also clashes with Home Assistant. |
+| Plain HTTP on port 8123, all interfaces | HTTPS on `127.0.0.1:443` through nginx, configurable | Encrypted, private by default; 8123 also clashes with Home Assistant. |
 | No limits | CPU, memory and PID limits per service | A runaway build cannot take the host down. |
 | `allow_credentials=True` in the CORS wrapper | `False` | ASU uses no cookies, and credentials with a wildcard origin is the risky combination. |
 
@@ -124,7 +128,7 @@ The build containers that Podman starts sit in a child cgroup of the `podman` co
 | Path | What it is |
 |---|---|
 | `compose.yaml` | The stack. |
-| `Caddyfile` | HTTPS front end. |
+| `nginx.conf` | HTTPS front end. |
 | `certs/` | Your `cert.pem` and `key.pem` (gitignored). |
 | `asu.toml` | ASU settings for server and worker. |
 | `cors_wrapper.py` | Adds CORS headers to the ASU app. |
@@ -139,7 +143,7 @@ The build containers that Podman starts sit in a child cgroup of the `podman` co
 - Disk: every target and version you build pulls its own ImageBuilder image into the `podman-storage` volume, and they are large: for 25.12.7, `x86-64` is 454 MB compressed, `ramips-mt7621` 1505 MB and `mediatek-filogic` 1898 MB, several GB each once extracted. An upgrade to the next release pulls a new one and keeps the old until you prune. The base images add about 1.5 GB. Upstream recommends 50 GB, 200 GB for many targets; 32 GB is enough for two or three router targets if you prune after each release.
 - Outbound HTTPS to `ghcr.io` and `downloads.openwrt.org`.
 - Port 443 free on the chosen address (TrueNAS, for one, serves its own UI there; set `ASU_HTTPS_PORT` or bind another address).
-- A certificate for `ASU_HOSTNAME` and a DNS record pointing that name at the host.
+- A certificate for the server's hostname and a DNS record pointing that name at the host.
 
 ### Proxmox LXC host
 
@@ -196,11 +200,11 @@ If the `podman` container fails to start builds with a mount or permission error
 git clone https://github.com/atsoc0ocsav/openwrt-asu.git
 cd openwrt-asu
 
-# set ASU_HOSTNAME, and ASU_BIND to the host's LAN address, e.g. 192.168.1.12
+# set ASU_BIND to the host's LAN address, e.g. 192.168.1.12
 cp .env.example .env
 nano .env
 
-# certificate (full chain) and key for ASU_HOSTNAME
+# certificate (full chain) and key for the server's hostname
 cp /path/to/fullchain.pem certs/cert.pem
 cp /path/to/privkey.pem certs/key.pem
 chmod 600 certs/key.pem
@@ -218,11 +222,11 @@ curl -s https://asu.example.lan/json/v1/overview.json
 docker compose exec podman podman run --rm --network asu-build docker.io/library/alpine:3 wget -qO- https://downloads.openwrt.org/.versions.json
 ```
 
-The web UI at `https://<ASU_HOSTNAME>/` looks like the public server's.
+The web UI at `https://<hostname>/` looks like the public server's.
 
 ### Pointing a router at it
 
-In LuCI: System, Attended Sysupgrade, Configuration tab, set Server Address to `https://<ASU_HOSTNAME>` (base URL only, no `/api` path), Save & Apply, then Overview and Search for firmware upgrade.
+In LuCI: System, Attended Sysupgrade, Configuration tab, set Server Address to `https://<hostname>` (base URL only, no `/api` path), Save & Apply, then Overview and Search for firmware upgrade.
 
 On the router's shell, which also covers `owut`:
 
@@ -262,7 +266,7 @@ docker compose pull
 docker compose up -d
 
 # after renewing the certificate in certs/
-docker compose restart caddy
+docker compose exec proxy nginx -s reload
 
 # free disk taken by old ImageBuilder images
 docker compose exec podman podman image prune -a
@@ -273,8 +277,8 @@ docker compose exec podman podman image prune -a
 - **A failed build stays cached for an hour** (`build_failure_ttl`). After fixing the cause, LuCI still shows the old error; on the router run `rm -rf /tmp/owut* /tmp/attended*` (or reboot), and on the server lower `build_failure_ttl` or change the package list to get a new request hash.
 - **`curl -I` returns 405.** The API answers GET only, so a HEAD request (`curl -I`) gets `405 Method Not Allowed`. That still proves the router reaches the server; use plain `curl` or `wget -qO-` for a real check.
 - **arm64 hosts** (Apple Silicon, Raspberry Pi) start the stack, but every build fails with `no image found in image index for architecture "arm64"`. Running the `podman` service under amd64 emulation does not help: `crun` fails with "Failed to re-execute libcrun via memory file descriptor".
-- **Use the hostname, not the IP.** Caddy only answers for `ASU_HOSTNAME`; a request to `https://192.168.1.12/` fails the TLS handshake.
-- **A certificate swap needs a restart.** Caddy reads `certs/` at start, so run `docker compose restart caddy` after renewing.
+- **Use the hostname, not the IP.** The certificate names the host, so `https://192.168.1.12/` fails certificate verification on the router and in the browser.
+- **A certificate swap needs a reload.** nginx reads `certs/` at start, so run `docker compose exec proxy nginx -s reload` after renewing.
 - **PID limits sit under `deploy.resources.limits.pids`**, not `pids_limit`: finch's Compose (nerdctl) rejected `pids_limit` next to a `deploy` block ("can't set distinct values"). nerdctl also ignores the `pids` value, so check it with `docker inspect` on a real Docker host.
 - **First build per target is slower**, because it pulls the ImageBuilder image; `job_timeout` is raised to 30 minutes for that reason.
 - **SNAPSHOT is enabled** like on the public server. Routers on a release stay on releases unless someone requests a SNAPSHOT build.
@@ -289,4 +293,4 @@ This work is licensed under [CC BY-NC-SA 4.0](https://creativecommons.org/licens
 
 ### Third-party software
 
-The repository holds no third-party code. The container images it pulls keep their own licences: [openwrt/asu](https://github.com/openwrt/asu) (GPL-2.0), [Caddy](https://github.com/caddyserver/caddy) (Apache-2.0), [Podman](https://github.com/containers/podman) (Apache-2.0), [Redis Stack](https://redis.io/legal/licenses/) and the [OpenWrt ImageBuilder](https://github.com/openwrt/docker) images. `cors_wrapper.py` follows the approach in [Dariusz Więckiewicz's article](https://dariusz.wieckiewicz.org/en/building-your-own-asu-openwrt/). This project is independent of the OpenWrt project.
+The repository holds no third-party code. The container images it pulls keep their own licences: [openwrt/asu](https://github.com/openwrt/asu) (GPL-2.0), [nginx](https://github.com/nginx/nginx) (BSD-2-Clause), [Podman](https://github.com/containers/podman) (Apache-2.0), [Redis Stack](https://redis.io/legal/licenses/) and the [OpenWrt ImageBuilder](https://github.com/openwrt/docker) images. `cors_wrapper.py` follows the approach in [Dariusz Więckiewicz's article](https://dariusz.wieckiewicz.org/en/building-your-own-asu-openwrt/). This project is independent of the OpenWrt project.

@@ -13,7 +13,7 @@ Third-party software. This repository contains no third-party code; it only
 refers to container images that are pulled at run time and keep their own
 licences:
   - openwrt/asu (OpenWrt Attended Sysupgrade server): GPL-2.0
-  - Caddy: Apache-2.0
+  - nginx: BSD-2-Clause
   - Podman (quay.io/podman/stable): Apache-2.0
   - Redis Stack Server: see https://redis.io/legal/licenses/
   - OpenWrt ImageBuilder images (ghcr.io/openwrt/imagebuilder): OpenWrt's licences
