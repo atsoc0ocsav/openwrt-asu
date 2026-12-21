@@ -17,6 +17,8 @@ name: openwrt-asu
 
 x-asu: &asu
   # openwrt/asu publishes only "latest" (amd64). Pinned to the build of 2026-11-13.
+  # Kept on upstream's Debian image: an Alpine build saves 127 MB of disk but
+  # used about 30 MiB more memory per process (musl), see the README.
   image: docker.io/openwrt/asu@sha256:cc165c0bfc16a5b5a8b12c06a5e772004b25e7bfd9fecf380d97205b937068bd
   platform: linux/amd64
   restart: unless-stopped
@@ -53,12 +55,13 @@ services:
           pids: 64
 
   redis:
-    image: docker.io/redis/redis-stack-server:7.4.0-v8
+    # Redis 8 bundles the modules of the old redis-stack-server (TimeSeries
+    # included, for ASU's optional stats page).
+    image: docker.io/library/redis:8.12.2-alpine
     restart: unless-stopped
-    environment:
-      # Stay below the container limit and refuse writes rather than evict
-      # queued jobs or get OOM-killed.
-      REDIS_ARGS: --maxmemory ${REDIS_MAXMEMORY:-200mb} --maxmemory-policy noeviction
+    # Stay below the container limit and refuse writes rather than evict
+    # queued jobs or get OOM-killed.
+    command: ["redis-server", "--maxmemory", "${REDIS_MAXMEMORY:-200mb}", "--maxmemory-policy", "noeviction"]
     volumes:
       - redis-data:/data
     networks:
@@ -76,7 +79,12 @@ services:
           pids: 128
 
   podman:
-    image: quay.io/podman/stable:v6.2.1
+    # Podman on Alpine (images/podman/Dockerfile), configured like
+    # quay.io/podman/stable for running inside a container, at about a seventh
+    # of its size.
+    image: openwrt-asu/podman:local
+    build:
+      context: images/podman
     restart: unless-stopped
     # Rootful Podman inside a container needs full privileges. This container
     # is the isolation boundary for the builds: it shares no network with
